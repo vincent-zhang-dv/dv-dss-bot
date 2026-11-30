@@ -15,8 +15,8 @@
   the slice DTN-3781 says Cerberus drops. `test_tools.py`, `test_runner.py`: 75 passed. ruff
   check on `cerb.py`: one SIM108 at line 1367, not in this change, left as it is.
 - **Not done:** no check catches the next Cerberus API change: the unit tests fake the Cerberus
-  calls, and a failed tool only shows in the post's "could not read". `from_file` sets no
-  `units`, so the summary says `units None`.
+  calls, and a failed tool only shows in the post's "could not read". Cerberus fills `units`
+  only for Hades loads, so a file read says `units None`, as before.
 
 ### 2026-11-27: self-learning from the developers' Slack replies, a weekly run (Vincent, with Claude)
 - **Why:** developers seldom fill in the review page; they answer in the DSS thread and talk under
