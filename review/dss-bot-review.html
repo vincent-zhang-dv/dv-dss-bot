@@ -1540,6 +1540,7 @@ function renderRail() {
 		bar += `<span class="s-${status.kind}"></span>`;
 		if (status.kind === 'done') done++;
 	}
+	state.archiveForced = earlierOpen;
 	let archive = '';
 	if (earlierCount) {
 		archive = `<details class="archive" id="archive"${earlierOpen || state.ui.archiveOpen ? ' open' : ''}>
@@ -2604,7 +2605,7 @@ document.getElementById('howto').addEventListener('toggle', (event) => {
 });
 /* the list is redrawn on every change, so Earlier weeks keeps the viewer's open or closed */
 document.getElementById('pane-tickets').addEventListener('toggle', (event) => {
-	if (event.target.id !== 'archive') return;
+	if (event.target.id !== 'archive' || state.archiveForced) return;
 	state.ui.archiveOpen = event.target.open;
 	saveUi();
 }, true);
