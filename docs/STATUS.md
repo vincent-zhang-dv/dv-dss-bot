@@ -1,5 +1,23 @@
 # Status (newest first; add an entry per work session)
 
+### 2026-11-30 (afternoon): review page folds earlier weeks; weekly learning can write the page (Vincent, with Claude)
+- **Done** (branch `archive-earlier-weeks`): the review page's ticket list shows the DSS tickets
+  posted since Monday 00:00 (viewer's time zone), with a done count and bar for them; older
+  tickets sit under a collapsed "Earlier weeks", kept open while the shown ticket is one of them
+  and otherwise as the viewer left it. Results, the Reviews counter and the learning run still see
+  every ticket. Published to the live page (version 12).
+- **Weekly learning (outside the repo, `%USERPROFILE%\dss-weekly-learn`):** the first Monday run
+  stopped at the export, as Task Scheduler's session lacks `CLAUDE_CODE_ARTIFACT=1`, which turns
+  on ArtifactData; `run.ps1` now sets it. The rerun then could not write the page: headless
+  ArtifactData writes ask for consent that `--allowedTools` doesn't cover. `run.ps1` now passes
+  `--settings settings.json`, whose PermissionRequest hook `allow_review_page.py` approves
+  ArtifactData calls on the review page URL only. Tested on a throwaway artifact: refused without
+  the hook, written with it. This week's 10 self-learned reviews and 6 lessons were written from an
+  interactive session.
+- **Checked:** the page script parses (`node --check`); `tests/test_review_page.py` passes.
+- **Not done:** the page not looked at in a browser; the hook's first real write is the
+  2026-12-07 run (see `hook.log`).
+
 ### 2026-11-30: caliper reader back in step with Cerberus (Vincent, with Claude)
 - **Why:** `cerb_read_caliper` failed on every file since prod 1.2.1.70 with
   `DHCaliper.__init__() missing 'data'` (seen on DSS-1264 and DSS-1269). Cerberus'

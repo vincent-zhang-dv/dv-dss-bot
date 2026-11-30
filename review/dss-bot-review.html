@@ -194,6 +194,13 @@ main { padding-block: 4px 48px; }
 .rail-list button[aria-current="true"] { border-left-color: var(--accent); background: var(--surface-2); }
 .rail-list .si { grid-row: span 3; padding-top: 1px; }
 .rail-list .si .ic { width: 18px; height: 18px; }
+.archive { border-top: 1px solid var(--line); }
+.archive summary { list-style: none; cursor: pointer; display: flex; gap: 8px; align-items: center; padding: 10px 14px; font-size: 13px; font-weight: 500; }
+.archive summary::-webkit-details-marker { display: none; }
+.archive summary::before { content: '+'; font-family: var(--font-mono); color: var(--fg-muted); width: 10px; }
+.archive[open] summary::before { content: '\2212'; }
+.archive summary span { color: var(--fg-muted); font-weight: 400; }
+.rail-empty { padding: 4px 14px 12px; }
 .rk { font: 500 12px var(--font-mono); color: var(--fg-muted); }
 .rs { font-weight: 500; font-size: 13px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .rp { font-size: 12px; color: var(--fg-muted); }
@@ -514,7 +521,7 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; width: 6
 	</div>
 </header>
 <div class="wrap notice" id="notice">
-	<span><b>Live DSS tickets.</b> Each DSS ticket the bot has posted in the assist channels since DSS-1256, beside its real DSS thread. Refresh from Slack reads new posts and replies with your Slack connector, for everyone; once you have allowed Slack for this page, opening it refreshes too. The page holds client and project details: keep it within the team.</span>
+	<span><b>Live DSS tickets.</b> Each DSS ticket the bot has posted in the assist channels since DSS-1256, beside its real DSS thread. Tickets posted before this Monday are under Earlier weeks. Refresh from Slack reads new posts and replies with your Slack connector, for everyone; once you have allowed Slack for this page, opening it refreshes too. The page holds client and project details: keep it within the team.</span>
 	<span id="mode-note"></span>
 </div>
 <main class="wrap">
@@ -1506,25 +1513,55 @@ function renderRail() {
 	refreshRealButton();
 	const tickets = sessionTickets(state.session);
 	const ticket = currentTicket();
+	const since = weekStart();
 	let items = '';
+	let earlier = '';
+	let earlierCount = 0;
+	let earlierOpen = false;
 	let bar = '';
+	let done = 0;
 	for (let index = 0; index < tickets.length; index++) {
 		const item = tickets[index];
 		const status = statusOf(state.session, item);
-		bar += `<span class="s-${status.kind}"></span>`;
-		items += `<li><button type="button" data-key="${esc(item.key)}" aria-current="${item.key === ticket?.key}">
+		const row = `<li><button type="button" data-key="${esc(item.key)}" aria-current="${item.key === ticket?.key}">
 			<span class="si">${statusIcon(status.kind)}</span>
 			<span class="rk">${index + 1}. ${esc(item.key)}</span>
 			<span class="rs">${esc(item.filed.summary)}</span>
 			<span class="rp ${status.kind}">${esc(status.text)}</span>
 			${raterFaces(item)}
 		</button></li>`;
+		if (new Date(item.filed.created) < since) {
+			earlier += row;
+			earlierCount++;
+			if (item.key === ticket?.key) earlierOpen = true;
+			continue;
+		}
+		items += row;
+		bar += `<span class="s-${status.kind}"></span>`;
+		if (status.kind === 'done') done++;
 	}
+	state.archiveForced = earlierOpen;
+	let archive = '';
+	if (earlierCount) {
+		archive = `<details class="archive" id="archive"${earlierOpen || state.ui.archiveOpen ? ' open' : ''}>
+			<summary>Earlier weeks <span>${earlierCount}</span></summary>
+			<ol class="rail-list">${earlier}</ol>
+		</details>`;
+	}
+	const shown = tickets.length - earlierCount;
+	const list = shown ? `<ol class="rail-list">${items}</ol>` : '<p class="pane-note rail-empty">No DSS tickets yet this week.</p>';
 	document.getElementById('pane-tickets').innerHTML = `<div class="rail-head">
-		<div class="rail-title"><span class="eyebrow">DSS tickets, newest first</span><span class="rail-count">${doneCount(state.session)} of ${tickets.length} done</span></div>
+		<div class="rail-title"><span class="eyebrow">This week, newest first</span><span class="rail-count">${done} of ${shown} done</span></div>
 		<span class="pbar" aria-hidden="true">${bar}</span>
 	</div>
-	<ol class="rail-list">${items}</ol>`;
+	${list}${archive}`;
+}
+/* Monday 00:00 of this week, in the viewer's time zone: tickets posted before it are archived */
+function weekStart() {
+	const start = new Date();
+	start.setHours(0, 0, 0, 0);
+	start.setDate(start.getDate() - ((start.getDay() + 6) % 7));
+	return start;
 }
 function renderThreadPane() {
 	const ticket = currentTicket();
@@ -2566,6 +2603,12 @@ document.getElementById('howto').addEventListener('toggle', (event) => {
 	state.ui.howtoOpen = event.target.open;
 	saveUi();
 });
+/* the list is redrawn on every change, so Earlier weeks keeps the viewer's open or closed */
+document.getElementById('pane-tickets').addEventListener('toggle', (event) => {
+	if (event.target.id !== 'archive' || state.archiveForced) return;
+	state.ui.archiveOpen = event.target.open;
+	saveUi();
+}, true);
 document.getElementById('view-results').addEventListener('change', (event) => {
 	if (event.target.id === 'inc-sample') {
 		state.includeSample = event.target.checked;
