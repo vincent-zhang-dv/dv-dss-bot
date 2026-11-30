@@ -1430,6 +1430,8 @@ def _no_answer(url: str, error: Exception) -> str:
 def register(server) -> None:
 	from mcp.server.mcpserver import Image  # not at the top: the Cerberus venv imports this module
 
+	from dss import catcall  # not at the top: catcall imports this module
+
 	@server.tool()
 	def cerb_client_info(path: str) -> dict:
 		"""Well info, casing strings and joints of a `client_info.xlsm`, as Cerberus reads them (the
@@ -1513,6 +1515,33 @@ def register(server) -> None:
 		text. The answer says what was downloaded, what was already there, what is left if time
 		ran out, and what failed."""
 		return mirror.download(path, pattern)
+
+	@server.tool()
+	def cerb_rerun_catcall(
+		config: str,
+		depth_from: float = 0,
+		depth_to: float = 0,
+		compare_with: str = '',
+		caliper_pass: str = '',
+		saved_run: str = '',
+	) -> dict:
+		"""Re-run the analyst's CatCall with their saved config, on their data, with the prod
+		Cerberus, the way the analyst ran it: it reproduces a wrong number or a crash. *config* is
+		the share path of `cerberus\\<scene>\\<login>_catcall_config.json` in this ticket's DVT
+		project folder. It downloads only the inputs (client info, bookmarks, the raw calipers the
+		config turns on) and takes a few minutes. Give *depth_from* and *depth_to* (the client's
+		depth unit, as the Defect Summary shows it) to get the re-run's Defect Summary rows there,
+		and the analyst's Defect Summary as *compare_with* to compare the two. If several passes
+		have raw calipers, the answer lists them: call again with *caliper_pass*. A crash comes
+		back as `error` with its traceback.
+
+		Without *saved_run* it repeats the newest saved run that succeeded. The answer lists the
+		saved runs (`saved_runs`, newest first). For a crash or a number the analyst saw before
+		the ticket, give *saved_run*: the start of that run's `saved_at` or `id`, usually the
+		last run saved before the ticket time. The share keeps only the newest inputs:
+		`inputs_changed_since_run` names those changed after that run, so a re-run that does not
+		reproduce it proves nothing about the run itself."""
+		return catcall.rerun(config, depth_from, depth_to, compare_with, caliper_pass, saved_run)
 
 	@server.tool()
 	def cerb_last_session(project: str, user: str, before: str = '') -> dict:

@@ -1,5 +1,31 @@
 # Status (newest first; add an entry per work session)
 
+### 2026-11-30 (night): `cerb_rerun_catcall`, a headless CatCall re-run (Vincent, with Claude)
+- **Done** (branch `rerun-catcall`): new tool `cerb_rerun_catcall` (`dss/catcall.py`).
+  It re-runs an analyst's `<login>_catcall_config.json` (their selected saved run) with the prod
+  Cerberus: downloads only the client info, the Bookmarks, the config and the raw calipers the
+  run's flags turn on (`mirror.fetch_counted`), hard-links them into
+  `DSS_RERUN_WORK` (default `F:/dss-bot-work`), runs in the Cerberus venv with a write-restricting
+  audit hook, one run at a time on the PC (`rerun.lock`), and deletes the folder. The answer: row and
+  defect counts, the Defect Summary rows in a depth range, a comparison with the analyst's Defect
+  Summary, or `error` and `traceback` for a crash. `triage.md` has one rule for it; runner
+  `TIMEOUT_S` is now 1800 s (Claude Code's own MCP tool timeout defaults to about 28 h).
+  `saved_run` names the saved run to repeat (the answer lists them), and
+  `inputs_changed_since_run` names inputs the index says changed after it: the share keeps only
+  the newest files.
+- **Checked:** the unit tests (373 passed). Live, from the tool:
+  - DVT5225 (DSS-1269), Azhar's run: 209 s; joint 1 gives 15 % and 20 % at -1.29 ft, the
+    ticket's numbers; against the deliverable (Darren's fixed rerun) only joint 1 differs.
+  - DVT4998 (DSS-1249), Mehika's run: 316 s with 7.4 GB downloaded of 66 GB; all 5,876 rows
+    identical to the analyst's Defect Summary.
+  - DVT4943 (DSS-1264), the failed 10:32 run before the ticket: ran without the IndexError,
+    because the client info and the Up1 calipers were replaced after it; the answer names them.
+- **Not done:** no run on a replay; a crash whose inputs were fixed later cannot be reproduced
+  from the share. **This runs
+  Cerberus on the bot's PC (local temp outputs only, nothing written to the share or the cache),
+  which CLAUDE.md's read-only rule covers only if both owners agree: Annika must agree before it
+  is merged.**
+
 ### 2026-11-30 (evening): project cache for the ticket's DVT folders (Vincent, with Claude)
 - **Done** (branch `project-mirror`, not committed): `dss/mirror.py` caches files of the DSS
   ticket's own DVT project folders in `DSS_PROJECT_CACHE` (default `F:/dss-bot-cache`), of any

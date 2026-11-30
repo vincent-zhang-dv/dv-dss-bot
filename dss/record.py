@@ -89,6 +89,7 @@ INVESTIGATION_TOOLS = {
 	'cerb_read_sheet',
 	'cerb_client_info',
 	'cerb_download',
+	'cerb_rerun_catcall',
 }
 CODE_SPAN = re.compile(r'(`[^`\n]*`)')
 MARKDOWN_MARK = re.compile(r'([\\*_~<>\[\]])')  # shown as typed once escaped: \cerberus, __init__

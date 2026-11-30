@@ -51,6 +51,11 @@ def in_scope(path: str) -> bool:
 def fetch(path: str) -> Path:
 	"""The cached local copy of the file at *path* on the share, downloaded first when it is not
 	there or the index says it changed. ValueError when *path* is out of scope."""
+	return fetch_counted(path)[0]
+
+
+def fetch_counted(path: str) -> tuple[Path, int]:
+	""":func:`fetch`, with the bytes downloaded (0 when the cached copy was fresh)."""
 	found = _project_parts(path)
 	if found is None or len(found[1]) < 3:
 		raise ValueError(NOT_IN_SCOPE.format(path=path, dvts=_dvts_text()))
@@ -61,8 +66,8 @@ def fetch(path: str) -> Path:
 	modified = None if entry is None else cerb._changed(entry)
 	_touch_used(_project_dir(inside))
 	_prune()
-	_ensure(inside, modified)
-	return _cached(inside)
+	size = _ensure(inside, modified)
+	return _cached(inside), size or 0
 
 
 def fetch_folder(folder: str, pattern: str = '') -> dict:
