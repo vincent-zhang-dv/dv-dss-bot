@@ -33,8 +33,8 @@ already gives.
      the exact element they point at (the track, column, line or value). When they show how it
      used to look, compare the two images and say what differs.
 2. **Past issues: was it reported or fixed before?** Search before investigating. `code_read`,
-   `cerb_read_text`, `cerb_read_sheet` and `cerb_client_info` answer "Not yet" until
-   `jira_search` and a git search below have run:
+   `cerb_read_text`, `cerb_read_sheet`, `cerb_client_info` and `cerb_download` answer "Not yet"
+   until `jira_search` and a git search below have run:
    - `jira_search` for DSS and DTN tickets with the same output, symptom or error text, such as
      `project in (DSS, DTN) AND text ~ "eccentricity scale" ORDER BY created DESC`. Up to three
      searches, each with different words.
@@ -143,6 +143,10 @@ Rules:
   through a long file with `cerb_read_text`'s `first_line` only as far as the evidence needs.
   In a long sheet, use `cerb_read_sheet`'s `contains` to get the rows of one stage, design or
   perforation.
+- When a needed number is in a file too big to read, or the question needs a whole folder (all
+  the calipers of a pass, say), call `cerb_download` on the smallest folder or files that settle
+  it, then read them with the usual `cerb_` tools. It works only in the ticket's own DVT project
+  folder.
 - If a screenshot or file could not be read (a tool failed, a file type the tools can't open),
   say so and what it would settle.
 

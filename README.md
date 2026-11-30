@@ -43,6 +43,7 @@ The triage flow is the system prompt, [dss/triage.md](dss/triage.md). Claude fir
 | `cerb_read_image` | An image on the share (`.png`, `.jpg` and other bitmaps), or the pictures in one page of a PDF on the share (plots `cerb_read_document` can't read), given to Claude as images: scaled to 1568 pixels on the long side, logos left out, at most 6 per page. Read with Pillow and pypdf in the Cerberus venv. |
 | `cerb_read_table` | A `.parquet` file, or a table of a SQLite `.db` (opened read-only; `Thumbs.db` is refused), paged like a sheet with row 1 the column names. Pickle files are never read: loading one runs code. |
 | `cerb_read_caliper` | A `.dvcaliper` or caliper `.npy`, read by the prod Cerberus's own reader: type, size, depth range, and for a depth window (m) up to 60 slices evenly spread plus the 10 highest, with a picture of the window. A `.dvcaliper` is read by HTTP ranges: only the window is fetched (at most 20,000 slices), so a 4 GB file is never copied. |
+| `cerb_download` | Downloads a file, or the files of a folder (optionally only those whose path contains a text), of the DSS ticket's own DVT project folder into the bot's cache, whatever their size, so the read tools above read them without limits. A folder download runs four files at once, a file over 64 MB in four HTTP range parts at once, and stops starting files after 10 minutes. |
 | `cerb_prod_version` | The version of the prod Cerberus wheel. |
 | `code_grep`, `code_read`, `code_log_s` | Cerberus source through git at the prod release commit, never the working tree. |
 | `code_log`, `code_branches`, `code_contains` | Cerberus history: recent commits on a file or folder, branches named with a DTN key or word, and whether a build (prod, a release or the analyst's UAT build) includes a commit. Git reads only. |
@@ -247,6 +248,8 @@ All of them can go in `.env`; see [.env.example](.env.example).
 | `DV_PROJECT_INDEX_USER`, `DV_PROJECT_INDEX_PASSWORD` | Login for the project index. Sent as HTTP Basic auth over plain HTTP. |
 | `DV_PROJECT_INDEX_URL`, `DV_PROJECT_INDEX_ROOT` | The index address and the share it indexes. Default `http://192.168.25.120` and `\\192.168.24.252\projects`. |
 | `DV_PROJECT_INDEX_MAX_MB` | The biggest file the sheet, document, image and client info tools copy from the share, in MB. Default 1024. Copies stream to disk, are reused for 15 minutes and deleted after a day; `cerb_read_text` still reads at most 50 MB. |
+| `DSS_PROJECT_CACHE` | Where the files of the ticket's DVT project folders are cached, of any size. Default `F:/dss-bot-cache`, laid out like the share. A project folder not used for 7 days is deleted. A download that would leave under 500 GB free on that drive is refused. |
+| `DSS_TICKET_DVTS` | Set by the trial for each triage (comma-separated DVT numbers: Jira's DVT field and every `DVT <n>` in the post, summary and description). Only files in those project folders are cached; any other file keeps the 1 GB temporary copy above. |
 | `DV_CERB_PROD_DIR` | The folder analysts install Cerberus from. Default `F:/DarkVision Dropbox/Analysis/CERBERUS/prod`. |
 | `DV_CERB_REF` | A Cerberus commit for `code_*` to read instead of the prod release commit. |
 | `CONFLUENCE_URL`, `CONFLUENCE_EMAIL`, `CONFLUENCE_TOKEN`, `CONFLUENCE_SPACES` | The read-only Confluence account, and optionally the spaces to search. |

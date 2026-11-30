@@ -88,6 +88,7 @@ INVESTIGATION_TOOLS = {
 	'cerb_read_text',
 	'cerb_read_sheet',
 	'cerb_client_info',
+	'cerb_download',
 }
 CODE_SPAN = re.compile(r'(`[^`\n]*`)')
 MARKDOWN_MARK = re.compile(r'([\\*_~<>\[\]])')  # shown as typed once escaped: \cerberus, __init__
@@ -98,6 +99,7 @@ TRIAL_LABEL = 'Trial · draft by Claude, for you only'
 LIST_ITEM = re.compile(r'\s*(\d+\.|-) ')  # a list item, nested ones too
 LINKED_KEY = re.compile(r'\b(?:DSS|DTN)-[0-9]+\b')  # linked to Jira in the post and the thread
 DSS_NUMBER = re.compile(r'DSS-([0-9]+)')
+DVT_MENTION = re.compile(r'DVT\s*:?\s*(\d+)', re.IGNORECASE)
 ARGUMENT_CHARS = 120  # of a tool call's arguments, in a leak line
 # Added to a replay's prompt (python -m dss replay): what the tools hide, and the answer's block
 REPLAY = """
@@ -165,6 +167,7 @@ def trial(
 			system=system_prompt(ticket['workflow']),
 			schema=answer_schema(replay is not None),
 			budget=budget,
+			env={'DSS_TICKET_DVTS': ticket_dvts(ticket, reads, post)},
 		)
 	notes += code.refresh() + matlab.refresh()
 	asked = prompt(key, posted, ticket, notes, post, thread_ts, reads)
@@ -229,6 +232,26 @@ def trial(
 		result['crash'] = crash
 	path.write_text(json.dumps(result, indent=1), encoding='utf-8')
 	return result
+
+
+def ticket_dvts(ticket: dict, reads: list[dict], post: str) -> str:
+	"""The DVT numbers of a *ticket*, comma-separated and sorted, for DSS_TICKET_DVTS: Jira's DVT
+	field and every `DVT <n>` in the Slack *post* and the Jira summary and description in code's
+	*reads* (:func:`read_ahead`). The tools download files only from these projects."""
+	texts = [post]
+	for read in reads:
+		if read['tool'] == 'jira_get_issue':
+			texts += [
+				str(read['result'].get('summary') or ''),
+				str(read['result'].get('description') or ''),
+			]
+	numbers = set()
+	if ticket['dvt'] is not None:
+		numbers.add(ticket['dvt'])
+	for text in texts:
+		for number in DVT_MENTION.findall(text):
+			numbers.add(int(number))
+	return ','.join(str(number) for number in sorted(numbers))
 
 
 def system_prompt(workflow: str = 'unknown') -> str:
