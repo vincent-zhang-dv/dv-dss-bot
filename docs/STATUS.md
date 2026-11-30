@@ -1,5 +1,23 @@
 # Status (newest first; add an entry per work session)
 
+### 2026-11-30: caliper reader back in step with Cerberus (Vincent, with Claude)
+- **Why:** `cerb_read_caliper` failed on every file since prod 1.2.1.70 with
+  `DHCaliper.__init__() missing 'data'` (seen on DSS-1264 and DSS-1269). Cerberus'
+  `f0199ebaf` (DTN-3617 2/10, 2026-10-27) made the constructor take loaded data and moved file
+  loading to `DHCaliper.from_file`; `load_data` is gone.
+- **Done** (branch `sync-caliper-reader`): `cerb.caliper` loads with
+  `DHCaliper.from_file(path, memmap=True)`.
+- **Checked:** the other Cerberus call, `cerb.client_info` (`DHClientInfo(ci_path=...)`,
+  `initialize_client_info`, `get_wellinfo`, `sheetmaps`, `get_casingrecord`'s 5 values), matches
+  prod `f8d7675ce`; the `code_*` tools already read git at the prod release. Live: the DSS-1269
+  wall-loss file (DVT5225) now reads, 384 elements, -0.41 to 2374.20 m; the -0.41 to -0.38 m
+  window shows -1 (no data) above -0.403 m and a 0.00195 m peak at -0.400 m (25% of 0.304 in),
+  the slice DTN-3781 says Cerberus drops. `test_tools.py`, `test_runner.py`: 75 passed. ruff
+  check on `cerb.py`: one SIM108 at line 1367, not in this change, left as it is.
+- **Not done:** no check catches the next Cerberus API change: the unit tests fake the Cerberus
+  calls, and a failed tool only shows in the post's "could not read". Cerberus fills `units`
+  only for Hades loads, so a file read says `units None`, as before.
+
 ### 2026-11-27: self-learning from the developers' Slack replies, a weekly run (Vincent, with Claude)
 - **Why:** developers seldom fill in the review page; they answer in the DSS thread and talk under
   the bot's post. Vincent's choices: run on his PC, draft and test fixes on their own, keep the
