@@ -18,7 +18,7 @@ from dss.worker import ROOT
 
 MODEL = 'claude-opus-5-5'
 EFFORT = 'high'  # low, medium, high, xhigh or max
-TIMEOUT_S = 900  # a triage reads Jira, telemetry and code
+TIMEOUT_S = 1800  # a triage reads Jira, telemetry and code; a CatCall re-run takes up to 30 min
 RUN_DIR = ROOT / 'out' / 'claude_run'  # empty working folder: no CLAUDE.md to discover
 SYSTEM = Path(__file__).with_name('triage.md')
 

@@ -33,8 +33,8 @@ already gives.
      the exact element they point at (the track, column, line or value). When they show how it
      used to look, compare the two images and say what differs.
 2. **Past issues: was it reported or fixed before?** Search before investigating. `code_read`,
-   `cerb_read_text`, `cerb_read_sheet`, `cerb_client_info` and `cerb_download` answer "Not yet"
-   until `jira_search` and a git search below have run:
+   `cerb_read_text`, `cerb_read_sheet`, `cerb_client_info`, `cerb_download` and
+   `cerb_rerun_catcall` answer "Not yet" until `jira_search` and a git search below have run:
    - `jira_search` for DSS and DTN tickets with the same output, symptom or error text, such as
      `project in (DSS, DTN) AND text ~ "eccentricity scale" ORDER BY created DESC`. Up to three
      searches, each with different words.
@@ -147,6 +147,11 @@ Rules:
   the calipers of a pass, say), call `cerb_download` on the smallest folder or files that settle
   it, then read them with the usual `cerb_` tools. It works only in the ticket's own DVT project
   folder.
+- For a wrong number or a crash in CatCall, call `cerb_rerun_catcall` before concluding, with the
+  analyst's saved config (`cerberus\<scene>\<login>_catcall_config.json`), the depth range in
+  question and the analyst's Defect Summary as `compare_with`. Re-run the saved run from before
+  the ticket time (`saved_run`; the answer lists them), not a later one. A re-run that
+  reproduces the number or the crash proves it: quote the re-run beside the analyst's value.
 - If a screenshot or file could not be read (a tool failed, a file type the tools can't open),
   say so and what it would settle.
 
