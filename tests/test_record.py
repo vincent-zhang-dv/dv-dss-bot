@@ -408,8 +408,8 @@ def test_a_broken_known_causes_file_is_named_not_blamed_on_claude(tmp_path, monk
 def test_the_trial_runs_the_same_locked_down_claude(sources, monkeypatch, tmp_path):
 	asked = []
 
-	def run_reply(prompt, trace=None, system='', schema=None, budget=0):
-		asked.append({'system': system, 'schema': schema, 'budget': budget})
+	def run_reply(prompt, trace=None, system='', schema=None, budget=0, env=None):
+		asked.append({'system': system, 'schema': schema, 'budget': budget, 'env': env})
 		return {'result': answer_text(), 'total_cost_usd': 0.3, 'usage': {}}
 
 	monkeypatch.setattr(runner, 'run_reply', run_reply)
@@ -417,6 +417,7 @@ def test_the_trial_runs_the_same_locked_down_claude(sources, monkeypatch, tmp_pa
 	(call,) = asked
 	assert call['system'] == record.system_prompt('WI')  # the fake project folder is a WI job
 	assert call['schema'] == record.answer_schema() and call['budget'] == 0
+	assert call['env'] == {'DSS_TICKET_DVTS': '1234'}  # the ticket's DVT field
 	line = runner.command(system_file=tmp_path / 'system.md', schema=call['schema'])
 	bot = runner.command()
 	prompt = line.index('--system-prompt-file') + 1
@@ -717,7 +718,7 @@ def test_a_trial_needs_an_issue_key(sources):
 
 
 def test_cli_prints_the_dm_and_thread_of_a_trial(sources, monkeypatch, capsys, tmp_path):
-	def run_reply(prompt, trace=None, system='', schema=None, budget=0):
+	def run_reply(prompt, trace=None, system='', schema=None, budget=0, env=None):
 		assert 'Answer with the structured output' in system and schema is not None
 		write_trace(trace, IN_ORDER)
 		return {'result': answer_text(), 'total_cost_usd': 0.3, 'usage': {'input_tokens': 5000}}
@@ -842,3 +843,18 @@ def test_a_bug_in_the_evidence_check_never_costs_the_answer(sources, monkeypatch
 	assert result['problems'] == [] and 'crash' not in result
 	assert result['dm'].startswith('**DSS-1234 · Input problem')
 	assert "- evidence refs not checked against the trace: 'tool'" in result['thread']
+
+
+def test_the_tickets_dvts_come_from_jira_the_post_and_the_description():
+	ticket = {'dvt': 1234}
+	reads = [
+		{'tool': 'cerb_list', 'arguments': {}, 'result': {'summary': 'DVT 9999'}},
+		{
+			'tool': 'jira_get_issue',
+			'arguments': {},
+			'result': {'summary': 'Plot wrong, dvt:5225', 'description': None},
+		},
+	]
+	found = record.ticket_dvts(ticket, reads, 'created DSS-1234 · ACME · DVT04943 and DVT 1234')
+	assert found == '1234,4943,5225'  # sorted; only the Jira issue's own text is read
+	assert record.ticket_dvts({'dvt': None}, [], 'no project here') == ''

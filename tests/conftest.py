@@ -55,6 +55,8 @@ def private_output(tmp_path, monkeypatch):
 		'DSS_TRACE',
 		'DSS_TRACE_FILE',
 		'DSS_STEP_ORDER',
+		'DSS_TICKET_DVTS',
+		'DSS_PROJECT_CACHE',
 		'DSS_MATLAB_GIT',
 		*replay.SETTINGS,
 	):

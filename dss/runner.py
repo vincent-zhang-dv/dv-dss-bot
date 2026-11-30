@@ -55,6 +55,7 @@ def run_reply(
 	system: str = '',
 	budget: float = 0,
 	schema: dict | None = None,
+	env: dict | None = None,
 ) -> dict:
 	"""The whole `claude -p` JSON reply to *prompt*: `result`, `total_cost_usd`, `usage`, ...
 
@@ -62,11 +63,18 @@ def run_reply(
 	(turn limit, error), and FileNotFoundError when the `claude` CLI is not installed. With
 	*trace*, the `dss` server appends each tool call to that file (:func:`dss.server.trace`).
 	*system* replaces the triage system prompt; *budget* and *schema* are as for :func:`command`.
+	*env* adds environment variables for this run alone (the `dss` server inherits them), such as
+	DSS_TICKET_DVTS, which differs between the triages the bot runs at once (never os.environ).
 	The server holds back code and project file reads until past issues are searched
 	(DSS_STEP_ORDER).
 	"""
 	RUN_DIR.mkdir(parents=True, exist_ok=True)
-	env = {**os.environ, 'CLAUDE_CODE_DISABLE_AUTO_MEMORY': '1', 'DSS_STEP_ORDER': '1'}
+	env = {
+		**os.environ,
+		**(env or {}),
+		'CLAUDE_CODE_DISABLE_AUTO_MEMORY': '1',
+		'DSS_STEP_ORDER': '1',
+	}
 	env.pop('DSS_TRACE_FILE', None)
 	if trace:
 		env['DSS_TRACE_FILE'] = str(trace)  # the MCP server inherits claude's environment

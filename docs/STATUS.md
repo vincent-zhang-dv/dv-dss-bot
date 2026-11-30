@@ -1,5 +1,21 @@
 # Status (newest first; add an entry per work session)
 
+### 2026-11-30 (evening): project cache for the ticket's DVT folders (Vincent, with Claude)
+- **Done** (branch `project-mirror`, not committed): `dss/mirror.py` caches files of the DSS
+  ticket's own DVT project folders in `DSS_PROJECT_CACHE` (default `F:/dss-bot-cache`), of any
+  size, 4 range parts at once above 64 MB, reused while the index change time is unchanged, a
+  project folder deleted after 7 days unused, a per-file lock file between the triages' processes,
+  nothing downloaded that would leave under 500 GB free. New tool `cerb_download` (a file, or a
+  folder with an optional path filter, 4 files at once, no new file after 10 minutes). The trial
+  hands the ticket's DVTs (Jira field plus every `DVT <n>` in the post, summary and description)
+  to the runner as `DSS_TICKET_DVTS`, per run and never in `os.environ`. Other files keep the
+  temporary copy and the 1 GB cap. `cerb_read_text` reads an in-scope file over 50 MB from the
+  cache, line by line.
+- **Checked:** the unit tests (the index faked); no live download.
+- **Not done:** no live run against the index (range answers and the `Content-Range` total of
+  Everything are assumed from the HTTP standard); `cerb_read_caliper` still reads a `.dvcaliper`
+  by ranges, not from the cache; the Slack bot needs a restart to serve the new tool.
+
 ### 2026-11-30 (afternoon): review page folds earlier weeks; weekly learning can write the page (Vincent, with Claude)
 - **Done** (branch `archive-earlier-weeks`): the review page's ticket list shows the DSS tickets
   posted since Monday 00:00 (viewer's time zone), with a done count and bar for them; older

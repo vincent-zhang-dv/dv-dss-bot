@@ -90,6 +90,7 @@ def test_server_serves_the_triage_tools():
 		'cerb_read_image',
 		'cerb_read_table',
 		'cerb_read_caliper',
+		'cerb_download',
 		'cerb_last_session',
 		'cerb_prod_version',
 		'code_grep',

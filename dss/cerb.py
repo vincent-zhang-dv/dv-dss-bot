@@ -35,7 +35,7 @@ import zipfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from dss import cutoff
+from dss import cutoff, mirror
 from dss.worker import run_in
 
 DEFAULT_INDEX_URL = 'http://192.168.25.120'
@@ -82,6 +82,7 @@ CALIPER_HEADER = struct.Struct('<2q')
 CALIPER_VALUE = struct.Struct('<f')
 MAX_WINDOW_SLICES = 20_000
 PARTIAL_CONTENT = 206
+RANGE_NOT_SATISFIABLE = 416  # a range asked of an empty file
 WHEEL = re.compile(r'cerberus-(\d+(?:\.\d+)+)-py3-none-any\.whl')
 # <login>_telemetry_<local start time>_<pid>.log, see cerberus/modules/telemetry/config.py
 TELEMETRY_LOG = re.compile(r'(.+)_telemetry_(\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d)_\d+\.log')
@@ -108,6 +109,14 @@ CHANGED_NOW = (
 	'Settle the ticket as it stood then; if this version shows the fix, add it to '
 	'replay.fixed_later.'
 )
+
+
+class NoRanges(RuntimeError):
+	"""The project index did not answer a request for part of a file with that part."""
+
+
+class TooBig(RuntimeError):
+	"""A file is over MAX_FETCH_BYTES, too big to hold in memory as text."""
 
 
 def client_info(path: str) -> dict:
@@ -682,8 +691,17 @@ def read_text(path: str, first_line: int = 1) -> dict:
 	In a replay, a .log changed since the ticket is read up to the ticket time (`cut_at_ticket`),
 	as its lines carry their time; any other file changed since is read as it is now (the tool
 	marks it, :func:`as_now`).
+
+	A file over MAX_FETCH_BYTES in the ticket's own DVT project folder is read from the cache
+	(:func:`dss.mirror.fetch`), one line at a time.
 	"""
-	data = _fetch(path)
+	try:
+		data = _fetch(path)
+	except TooBig:
+		replayed_log = cutoff.when() is not None and path.lower().endswith('.log')
+		if replayed_log or not mirror.in_scope(path):
+			raise
+		return _read_local_text(path, mirror.fetch(path), first_line)
 	if b'\0' in data[:8192]:
 		raise ValueError(f'{path} is not a text file')
 	lines = data.decode('utf-8', errors='replace').splitlines()
@@ -704,6 +722,27 @@ def read_text(path: str, first_line: int = 1) -> dict:
 	if cut:
 		found['cut_at_ticket'] = True
 	return found
+
+
+def _read_local_text(path: str, local: Path, first_line: int) -> dict:
+	""":func:`read_text`'s answer for the cached copy *local* of *path*, read one line at a time
+	so that a file of any size is counted and paged."""
+	with local.open('rb') as file:
+		if b'\0' in file.read(8192):
+			raise ValueError(f'{path} is not a text file')
+	start = max(first_line, 1) - 1
+	total = 0
+	shown = []
+	with local.open(encoding='utf-8', errors='replace') as file:
+		for total, line in enumerate(file, 1):
+			if start < total <= start + MAX_TEXT_LINES:
+				shown.append(line.rstrip('\r\n'))
+	return {
+		'path': path,
+		'first_line': start + 1,
+		'total_lines': total,
+		'text': '\n'.join(shown),
+	}
 
 
 def _lines_before(lines: list[str], before: str) -> list[str]:
@@ -1070,7 +1109,12 @@ def local_copy(path: str) -> Path:
 	A copy made in the last COPY_FRESH_S is used again, so paging through a big file downloads it
 	once (a change to the file on the share in that time is not seen); copies older than
 	COPY_KEEP_S are deleted.
+
+	A file of the ticket's own DVT project folder comes from the persistent cache instead, of any
+	size (:func:`dss.mirror.fetch`).
 	"""
+	if mirror.in_scope(path):
+		return mirror.fetch(path)
 	inside = _inside_index(path)
 	relative = inside[len(_index_root()) + 1 :]
 	copies = Path(tempfile.gettempdir(), 'dv_project_index')
@@ -1237,15 +1281,24 @@ def _changed(hit: dict) -> datetime | None:
 	return FILETIME_START + timedelta(microseconds=int(filetime) // 10)
 
 
-def _modified(path: str) -> datetime | None:
-	"""When the file at *path* on the share last changed, by the index; None when it is not
+def _entry(path: str) -> dict | None:
+	"""The index's entry for the file or folder at *path* on the share; None when it is not
 	listed."""
 	inside = _inside_index(path)
 	folder, name = ntpath.split(inside)
 	for hit in _search(f'parent:"{folder}" "{name}"'):
 		if _key(hit['path']) == _key(folder) and _key(hit['name']) == _key(name):
-			return _changed(hit)
+			return hit
 	return None
+
+
+def _modified(path: str) -> datetime | None:
+	"""When the file at *path* on the share last changed, by the index; None when it is not
+	listed."""
+	hit = _entry(path)
+	if hit is None:
+		return None
+	return _changed(hit)
 
 
 def as_now(path: str, result):
@@ -1307,10 +1360,18 @@ def _stream(response, target: Path, limit: int) -> None:
 		partial.unlink(missing_ok=True)
 
 
-def _get(url_path: str, into: Path | None = None, part: tuple[int, int] | None = None) -> bytes:
+def _get(
+	url_path: str,
+	into: Path | None = None,
+	part: tuple[int, int] | None = None,
+	sink=None,
+	headers: dict | None = None,
+) -> bytes:
 	"""GET from the project index, the only request this module sends. The answer is returned,
-	up to MAX_FETCH_BYTES, or with *into* streamed to that file (:func:`_stream`). *part*, the
-	first and last byte, asks for only those bytes of the file (an HTTP range)."""
+	up to MAX_FETCH_BYTES, or with *into* streamed to that file (:func:`_stream`), or with *sink*
+	called with each CHUNK_BYTES of it, whatever its size. *part*, the first and last byte, asks
+	for only those bytes of the file (an HTTP range; NoRanges when the index does not give them).
+	*headers* is filled with the answer's headers, their names in lower case."""
 	missing = []
 	for name in INDEX_ENV:
 		if not os.environ.get(name):
@@ -1319,20 +1380,31 @@ def _get(url_path: str, into: Path | None = None, part: tuple[int, int] | None =
 		raise RuntimeError(f'the project index is not set up here: set {", ".join(missing)}')
 	url = _index_url()
 	login = f'{os.environ[INDEX_ENV[0]]}:{os.environ[INDEX_ENV[1]]}'
-	headers = {'Authorization': 'Basic ' + base64.b64encode(login.encode()).decode()}
+	sent = {'Authorization': 'Basic ' + base64.b64encode(login.encode()).decode()}
 	if part is not None:
-		headers['Range'] = f'bytes={part[0]}-{part[1]}'
-	request = urllib.request.Request(url + url_path, headers=headers)
+		sent['Range'] = f'bytes={part[0]}-{part[1]}'
+	request = urllib.request.Request(url + url_path, headers=sent)
 	try:
 		with urllib.request.urlopen(request, timeout=TIMEOUT_S) as response:
 			if part is not None and response.status != PARTIAL_CONTENT:
-				raise RuntimeError('the project index does not serve parts of files')
-			if into is None:
+				raise NoRanges('the project index does not serve parts of files')
+			if headers is not None:
+				for name, value in response.headers.items():
+					headers[name.lower()] = value
+			if sink is not None:
+				chunk = response.read(CHUNK_BYTES)
+				while chunk:
+					sink(chunk)
+					chunk = response.read(CHUNK_BYTES)
+				data = b''
+			elif into is None:
 				data = response.read(MAX_FETCH_BYTES + 1)
 			else:
 				_stream(response, into, _max_copy_bytes())
 				data = b''
 	except urllib.error.HTTPError as error:
+		if error.code == RANGE_NOT_SATISFIABLE and part is not None:
+			raise NoRanges('the project index does not serve parts of files') from error
 		reason = {
 			401: 'the project index refused the login',
 			404: 'no such file in the project index',
@@ -1341,7 +1413,7 @@ def _get(url_path: str, into: Path | None = None, part: tuple[int, int] | None =
 	except (urllib.error.URLError, TimeoutError) as error:
 		raise RuntimeError(_no_answer(url, error)) from error
 	if len(data) > MAX_FETCH_BYTES:
-		raise RuntimeError(
+		raise TooBig(
 			f'the file is over {MAX_FETCH_BYTES // 2**20} MB, too big to read as text here'
 		)
 	return data
@@ -1430,6 +1502,17 @@ def register(server) -> None:
 		the window (depth across, elements down). Big files are read in parts: only the window is
 		fetched, at most 20,000 slices."""
 		return as_now(path, read_caliper(path, depth_from, depth_to))
+
+	@server.tool()
+	def cerb_download(path: str, pattern: str = '') -> dict:
+		"""Download a file, or the files of a folder, from this ticket's DVT project folder into the
+		bot's cache, so the other cerb_ read tools read them without size limits. Use it when a
+		file you need is too big to read, or when you need a whole folder. Download the smallest
+		folder or file that settles the question. *path* is the share path, as for the read
+		tools. For a folder, *pattern* keeps only the files whose path inside it contains that
+		text. The answer says what was downloaded, what was already there, what is left if time
+		ran out, and what failed."""
+		return mirror.download(path, pattern)
 
 	@server.tool()
 	def cerb_last_session(project: str, user: str, before: str = '') -> dict:
