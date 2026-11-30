@@ -279,8 +279,7 @@ def caliper(path: str, depth_from: float = 0, depth_to: float = 0) -> dict:
 	import numpy
 	from cerberus.modules.integrity.caliper import DHCaliper
 
-	found = DHCaliper(filepath=path)
-	found.load_data(memmap=True)
+	found = DHCaliper.from_file(path, memmap=True)
 	depths = numpy.asarray(found.depths, dtype=float)
 	result = {
 		'type': str(found.caliper_type),
