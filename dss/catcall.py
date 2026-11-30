@@ -38,7 +38,7 @@ from dss.worker import run_in
 
 DEFAULT_WORK_ROOT = 'F:/dss-bot-work'
 RUN_TIMEOUT_S = 1800
-LOCK_WAIT_S = RUN_TIMEOUT_S
+LOCK_WAIT_S = 600  # then answer without a re-run: the triage itself ends at 30 min
 LOCK_POLL_S = 2.0
 MAX_ROWS = 60  # Defect Summary rows of the depth window
 MAX_DIFFS = 20  # joints named whose top wall loss differs
