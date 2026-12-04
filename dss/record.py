@@ -100,7 +100,7 @@ TRIAL_LABEL = 'Trial · draft by Claude, for you only'
 LIST_ITEM = re.compile(r'\s*(\d+\.|-) ')  # a list item, nested ones too
 LINKED_KEY = re.compile(r'\b(?:DSS|DTN)-[0-9]+\b')  # linked to Jira in the post and the thread
 DSS_NUMBER = re.compile(r'DSS-([0-9]+)')
-DVT_MENTION = re.compile(r'DVT\s*:?\s*(\d+)', re.IGNORECASE)
+DVT_MENTION = re.compile(r'DVT[\s*:]*(\d+)', re.IGNORECASE)  # the post bolds it: *DVT*: 5088
 ARGUMENT_CHARS = 120  # of a tool call's arguments, in a leak line
 # Added to a replay's prompt (python -m dss replay): what the tools hide, and the answer's block
 REPLAY = """

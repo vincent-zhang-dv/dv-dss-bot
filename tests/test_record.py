@@ -858,3 +858,9 @@ def test_the_tickets_dvts_come_from_jira_the_post_and_the_description():
 	found = record.ticket_dvts(ticket, reads, 'created DSS-1234 · ACME · DVT04943 and DVT 1234')
 	assert found == '1234,4943,5225'  # sorted; only the Jira issue's own text is read
 	assert record.ticket_dvts({'dvt': None}, [], 'no project here') == ''
+
+
+def test_the_dvt_of_a_bolded_slack_post_is_found_without_jira():
+	for post in ('*DVT*: 5088', '**DVT**: 5088', '*DVT:* 5088', 'DVT: 5088', 'DVT5088'):
+		text = f'*Client:* ACME\n{post}\n*Summary*: x'
+		assert record.ticket_dvts({'dvt': None}, [], text) == '5088'
