@@ -19,15 +19,19 @@ Slack hands each event to one of an app's open connections, so only one bot may 
 Copied from dv-auto-setup-agent `assistant/slack.py` (commit b3f182e), triage part only.
 """
 
+import functools
 import json
 import logging
 import os
 import re
+import subprocess
+import sys
 import threading
 import time
 from datetime import datetime
+from pathlib import Path
 
-from dss import record
+from dss import record, runner
 from dss.store import AnswerStore
 from dss.triage import TIME_FORMAT, explain
 from dss.worker import ROOT
@@ -50,8 +54,39 @@ COPY_TEXT = 'Edit & copy draft'
 COPY_ACTION = 'edit_copy'
 COPY_VIEW = 'copy_draft'  # the pop-up's callback id
 MARKDOWN_LINK = re.compile(r'\[([^\]\n]*)\]\([^)\s]*\)')
+DM_USERS_SETTING = 'DSS_SLACK_DM_USERS'  # comma-separated Slack user ids allowed to DM the bot
+DM_LOG = ROOT / 'out' / 'dm_log.jsonl'  # one line per DM request; no message text
+DM_ANSWER = Path(__file__).with_name('dm_answer.md')  # system prompt for a question about a ticket
+DM_LABEL = 'DM triage · draft by Claude, for you only'
+DM_REFUSAL = "DM commands are only for the bot's owners."
+DM_SEARCH_S = 14 * 24 * 3600  # `triage` looks this far back in the watched channel for the post
+DM_SEARCH_PAGES = 5  # history pages of 200 messages
+DM_HISTORY_CHARS = 8000  # of the DM thread's earlier messages, newest kept, in a question's prompt
+RECENT_ANSWERS = 5  # tickets `status` lists
+DM_COMMAND = re.compile(r'(triage|replay)\s+(DSS-\d+)', re.IGNORECASE)
+DM_QUESTION = re.compile(r'(DSS-\d+)(?::\s*|\s+)(.+)', re.IGNORECASE | re.DOTALL)
+DM_HELP = """**DM commands**
+- `status`: when the bot started, its commit, its channels and the last answered tickets
+- `triage DSS-1234`: a fresh triage now with the ticket's whole Slack thread (shown only here)
+- `replay DSS-1234`: the ticket as it stood when posted (shown only here)
+- `DSS-1234 <question>`: a question about the ticket's newest saved analysis; follow-ups in the \
+same thread keep the earlier messages
+- `help`: this list"""
+DM_PROMPT = """The developer asks about {key} (posted {posted}, local time).
+
+The newest saved triage of {key}, as sent to the developers:
+
+{dm}
+
+{thread}
+
+{history}Question: {question}"""
 
 log = logging.getLogger(__name__)
+
+
+class DMError(Exception):
+	"""A DM command that cannot run; its message goes to the developer as it is."""
 
 
 class Names:
@@ -113,6 +148,8 @@ class SlackDesk:
 		self.ask = ask
 		self.sleep = sleep
 		self.names = Names(client)
+		self.started = datetime.now()
+		self.commit = git_commit()
 		self._seen: dict[str, float] = {}  # event ts -> when it was first seen
 		self._lock = threading.Lock()
 
@@ -128,14 +165,7 @@ class SlackDesk:
 		wait = float(ts) + TRIAGE_DELAY_S - time.time()
 		if wait > 0:
 			self.sleep(wait)
-		# Cerberus names telemetry logs by local start time; the triage compares against this
-		posted = datetime.fromtimestamp(float(ts)).strftime(TIME_FORMAT)
-		link = self._link(channel, ts)  # the headline's key; Slack shows the DSS post below
-		post = self.names.plain(event['text'])
-		analyst = ''  # the Jira reporter stands in
-		creator = CREATOR.search(event['text'])
-		if creator and self.names.name(creator[1]) != creator[1]:
-			analyst = self.names.name(creator[1])  # a name, not a mention, which would notify them
+		posted, link, post, analyst = self._context(channel, ts, event['text'])
 		try:
 			result = record.trial(
 				key,
@@ -157,6 +187,19 @@ class SlackDesk:
 		review = (REVIEW_TEXT, f'{REVIEW_PAGE}#{key}')
 		decision = self._post(result['dm'], button=review, copy=(key, draft(result)))
 		self._post(result['thread'], thread_ts=decision)
+
+	def _context(self, channel: str, ts: str, text: str) -> tuple[str, str, str, str]:
+		"""What a trial of the workflow post *ts* needs: the ticket time, the post's link, the post
+		as plain text and the analyst's Slack name ('' when Slack cannot say: the Jira reporter
+		stands in)."""
+		# Cerberus names telemetry logs by local start time; the triage compares against this
+		posted = datetime.fromtimestamp(float(ts)).strftime(TIME_FORMAT)
+		link = self._link(channel, ts)  # the headline's key; Slack shows the DSS post below
+		analyst = ''
+		creator = CREATOR.search(text)
+		if creator and self.names.name(creator[1]) != creator[1]:
+			analyst = self.names.name(creator[1])  # a name, not a mention, which would notify them
+		return posted, link, self.names.plain(text), analyst
 
 	def open_copy(self, body: dict) -> None:
 		"""The "Edit & copy draft" click: the draft in a pop-up, to edit and copy; Slack buttons
@@ -197,6 +240,212 @@ class SlackDesk:
 		for event in reversed(history['messages']):  # Slack lists newest first
 			if self.store.get(self.channel, event['ts']) is None:
 				self.on_message({**event, 'channel': self.channel})
+
+	def on_event(self, event: dict) -> None:
+		"""A message event: a DM goes to :meth:`on_dm`, anything else to :meth:`on_message`."""
+		if event.get('channel_type') == 'im':
+			self.on_dm(event)
+		else:
+			self.on_message(event)
+
+	def on_dm(self, event: dict) -> None:
+		"""A command DMed to the bot by a user of DSS_SLACK_DM_USERS: the reply, and any result, go
+		to that DM's thread and nowhere else. See :data:`DM_HELP` for the commands."""
+		users = dm_users()
+		if event.get('bot_id') or event.get('subtype') or not users:
+			return
+		channel, ts, user = event['channel'], event['ts'], event.get('user', '')
+		if self._repeat(ts):
+			return
+		thread_ts = event.get('thread_ts', ts)
+		if user not in users:
+			self._reply(channel, thread_ts, DM_REFUSAL)
+			self._log_dm(user, 'refused', '', None, 'refused')
+			return
+		kind, key, question = parse_dm(self.names.plain(event.get('text', '')))
+		cost, outcome = None, 'ok'
+		try:
+			if kind == 'status':
+				self._reply(channel, thread_ts, self._status())
+			elif kind in ('help', 'unknown'):
+				self._reply(channel, thread_ts, DM_HELP)
+			else:
+				self._reply(channel, thread_ts, f'Working on {key}…')
+				if kind == 'triage':
+					cost = self._dm_triage(channel, thread_ts, key)
+				elif kind == 'replay':
+					cost = self._dm_replay(channel, thread_ts, key)
+				else:
+					cost = self._dm_question(channel, thread_ts, ts, key, question)
+		except Exception as error:  # noqa: BLE001 - the developer must hear about every failure
+			outcome = f'error: {type(error).__name__}'
+			message = str(error) if isinstance(error, DMError) else explain(error)
+			self._reply(channel, thread_ts, f':warning: {key or kind}: {message}')
+		self._log_dm(user, kind, key, cost, outcome)
+
+	def _dm_triage(self, channel: str, thread_ts: str, key: str) -> float:
+		"""A fresh trial of *key* with its whole Slack thread, replied in the DM thread; its cost.
+		Nothing is saved in the answer store or posted to the destination."""
+		found = self._find_post(key)
+		if found is None:
+			days = DM_SEARCH_S // 86400
+			raise DMError(f'no "created {key}" post in the last {days} days; try `replay {key}`')
+		ts = found['ts']
+		posted, link, post, analyst = self._context(self.channel, ts, found['text'])
+		result = record.trial(
+			key,
+			posted,
+			post,
+			self.ask,
+			thread_ts=ts,
+			label=DM_LABEL,
+			ticket_link=link,
+			analyst=analyst,
+		)
+		self._reply(channel, thread_ts, result['dm'])
+		self._reply(channel, thread_ts, result['thread'])
+		return result['cost_usd']
+
+	def _dm_replay(self, channel: str, thread_ts: str, key: str) -> float:
+		"""A replay of *key* as posted, replied in the DM thread; its cost. It runs as its own
+		`python -m dss replay` process: a replay sets its cutoff in the environment, which the
+		live triages of this process would otherwise inherit."""
+		from dss.replay import REPLAY_DIR  # replay imports this module
+
+		before = set(REPLAY_DIR.glob(f'*/{key}_*.json'))
+		done = subprocess.run(
+			[sys.executable, '-m', 'dss', 'replay', key, '--go'],
+			cwd=ROOT,
+			capture_output=True,
+			text=True,
+			encoding='utf-8',
+			errors='replace',
+			timeout=runner.TIMEOUT_S,
+			check=False,
+			env={**os.environ, 'PYTHONIOENCODING': 'utf-8'},
+		)
+		saved = sorted(set(REPLAY_DIR.glob(f'*/{key}_*.json')) - before)
+		if not saved:
+			said = (done.stderr or done.stdout).strip().splitlines()
+			raise DMError(said[-1] if said else 'the replay gave no result')
+		result = json.loads(saved[-1].read_text(encoding='utf-8'))
+		if 'dm' not in result:
+			raise DMError(f'the replay stopped: {result["stopped"]}')
+		self._reply(channel, thread_ts, result['dm'])
+		self._reply(channel, thread_ts, result['thread'])
+		return result['cost_usd']
+
+	def _dm_question(self, channel: str, thread_ts: str, ts: str, key: str, question: str) -> float:
+		"""An answer to *question* about the newest saved trial of *key*, replied in the DM thread;
+		its cost. The earlier messages of the DM thread go into the prompt."""
+		saved = latest_trial(key)
+		if saved is None:
+			raise DMError(f'{key} has no saved analysis. Send `triage {key}` first.')
+		prompt = DM_PROMPT.format(
+			key=key,
+			posted=saved.get('posted', ''),
+			dm=saved['dm'],
+			thread=saved['thread'],
+			history=self._dm_history(channel, thread_ts, ts),
+			question=question,
+		)
+		ask = self.ask
+		if ask is None:
+			ticket = {'dvt': None, **(saved.get('ticket') or {})}
+			dvts = record.ticket_dvts(ticket, [], saved.get('post') or '')
+			ask = functools.partial(
+				runner.run_reply,
+				system=DM_ANSWER.read_text(encoding='utf-8'),
+				env={'DSS_TICKET_DVTS': dvts},
+			)
+		reply = ask(prompt)
+		cost = reply.get('total_cost_usd') or 0.0
+		self._reply(channel, thread_ts, f'{reply["result"]}\n\n_DM answer · ≈ ${cost:.2f}_')
+		return cost
+
+	def _dm_history(self, channel: str, thread_ts: str, ts: str) -> str:
+		"""The DM thread's messages before the question *ts*, oldest first, as a prompt section
+		holding at most DM_HISTORY_CHARS characters (the newest are kept); '' when there are none."""
+		try:
+			page = self.client.conversations_replies(channel=channel, ts=thread_ts, limit=200)
+		except Exception:  # the answer does not need the thread
+			log.exception('reading the DM thread failed')
+			return ''
+		lines: list[str] = []
+		used = 0
+		for message in reversed(page['messages']):
+			text = message_text(message)
+			if float(message['ts']) >= float(ts) or text.startswith('Working on '):
+				continue
+			speaker = 'Bot' if message.get('bot_id') else 'Developer'
+			line = f'{speaker}: {text}'[:DM_HISTORY_CHARS]
+			if used + len(line) > DM_HISTORY_CHARS:
+				break
+			lines.append(line)
+			used += len(line)
+		if not lines:
+			return ''
+		return 'Earlier in this DM thread:\n' + '\n\n'.join(reversed(lines)) + '\n\n'
+
+	def _status(self) -> str:
+		"""The bot's health: its start, commit, channels and the last RECENT_ANSWERS answers."""
+		lines = [
+			f'**DSS bot** · started {self.started:%Y-%m-%d %H:%M} · commit `{self.commit}`',
+			f'Watching `{self.channel}`, analyses to `{self.destination}`.',
+		]
+		answers = self.store.recent(RECENT_ANSWERS)
+		if not answers:
+			return '\n'.join([*lines, 'No answered tickets yet.'])
+		lines.append('Last answered:')
+		for answer in answers:
+			cost = answer.get('cost_usd')
+			shown = '' if cost is None else f' · ${cost:.2f}'
+			headline = f'{answer["ticket"]} · posted {answer["posted"]} · {trial_status(answer)}'
+			lines.append(f'- {headline}{shown}')
+		return '\n'.join(lines)
+
+	def _find_post(self, key: str) -> dict | None:
+		"""The workflow's "created <key>" post in the watched channel within DM_SEARCH_S; None when
+		there is none."""
+		options = {
+			'channel': self.channel,
+			'oldest': f'{time.time() - DM_SEARCH_S:.6f}',
+			'limit': 200,
+		}
+		for _ in range(DM_SEARCH_PAGES):
+			page = self.client.conversations_history(**options)
+			for message in page['messages']:
+				ticket = TICKET.search(message.get('text', ''))
+				in_channel = message.get('thread_ts', message['ts']) == message['ts']
+				if message.get('bot_id') and ticket and ticket[1] == key and in_channel:
+					return message
+			cursor = (page.get('response_metadata') or {}).get('next_cursor')
+			if not cursor:
+				break
+			options['cursor'] = cursor
+		return None
+
+	def _reply(self, channel: str, thread_ts: str, text: str) -> str:
+		"""*text* (Markdown) in the thread *thread_ts* of the DM *channel*; its ts."""
+		return post(self.client, channel, text, thread_ts)
+
+	def _log_dm(self, user: str, kind: str, key: str, cost: float | None, outcome: str) -> None:
+		"""One line in DM_LOG: who, which command and ticket, its cost and how it ended."""
+		row = {
+			'time': datetime.now().isoformat(timespec='seconds'),
+			'user': user,
+			'kind': kind,
+			'ticket': key,
+			'cost_usd': cost,
+			'result': outcome,
+		}
+		try:
+			with self._lock:
+				DM_LOG.parent.mkdir(parents=True, exist_ok=True)
+				with DM_LOG.open('a', encoding='utf-8') as file:
+					file.write(json.dumps(row) + '\n')
+		except OSError:
+			log.exception('writing the DM log failed')
 
 	def _repeat(self, ts: str) -> bool:
 		"""Whether the event *ts* was already seen within SEEN_S, i.e. Slack sent it again."""
@@ -277,6 +526,70 @@ def post(
 	return client.chat_postMessage(**message)['ts']
 
 
+def dm_users() -> set[str]:
+	"""The Slack user ids allowed to DM the bot (DSS_SLACK_DM_USERS); empty: DMs are ignored."""
+	users = os.environ.get(DM_USERS_SETTING, '').split(',')
+	return {user.strip() for user in users if user.strip()}
+
+
+def parse_dm(text: str) -> tuple[str, str, str]:
+	"""A DM's command kind (help, status, triage, replay, question or unknown), its ticket key
+	and its question."""
+	text = text.strip()
+	if text.lower() in ('help', 'status'):
+		return text.lower(), '', ''
+	command = DM_COMMAND.fullmatch(text)
+	if command:
+		return command[1].lower(), command[2].upper(), ''
+	question = DM_QUESTION.fullmatch(text)
+	if question:
+		return 'question', question[1].upper(), question[2].strip()
+	return 'unknown', '', ''
+
+
+def message_text(message: dict) -> str:
+	"""A Slack message's full text: the Markdown blocks the bot posts hold more than its `text`."""
+	blocks = [
+		block['text'] for block in message.get('blocks', []) if block.get('type') == 'markdown'
+	]
+	return '\n'.join(blocks) or message.get('text', '')
+
+
+def latest_trial(key: str) -> dict | None:
+	"""The newest saved trial of *key* in record.TRIAL_DIR; None when there is none."""
+	files = sorted(record.TRIAL_DIR.glob(f'{key}_*.json'))
+	if not files:
+		return None
+	return json.loads(files[-1].read_text(encoding='utf-8'))
+
+
+def trial_status(answer: dict) -> str:
+	"""The status of the trial a saved answer points to: proved, ..., or why it has none."""
+	try:
+		saved = json.loads(Path(answer['trial']).read_text(encoding='utf-8'))
+	except (OSError, ValueError, KeyError):
+		return 'record not found'
+	if saved.get('record') is None or saved.get('problems'):
+		return 'failed the record check'
+	return saved['record']['triage']['status']
+
+
+def git_commit() -> str:
+	"""The short commit the bot's repo is at, or 'unknown'."""
+	try:
+		done = subprocess.run(
+			['git', 'rev-parse', '--short', 'HEAD'],
+			cwd=ROOT,
+			capture_output=True,
+			encoding='utf-8',
+			timeout=10,
+			check=False,
+		)
+	except (OSError, subprocess.TimeoutExpired):
+		return 'unknown'
+	return done.stdout.strip() or 'unknown'
+
+
 def draft(result: dict) -> str:
 	"""The reply to the analyst in a trial *result*; '' when the record failed its checks or the
 	replay stopped."""
@@ -301,7 +614,7 @@ def build_app(store: AnswerStore, to: str):
 
 	app = App(token=os.environ['DSS_SLACK_BOT_TOKEN'])
 	desk = SlackDesk(app.client, to, store, watched_channel())
-	app.event('message')(lambda event: desk.on_message(event))
+	app.event('message')(lambda event: desk.on_event(event))
 	app.action(BUTTON_ACTION)(lambda ack: ack())  # the button only opens its link
 
 	@app.action(COPY_ACTION)

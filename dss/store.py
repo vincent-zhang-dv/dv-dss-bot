@@ -34,6 +34,13 @@ class AnswerStore:
 		tmp.write_text(json.dumps(answer, indent=1), encoding='utf-8')
 		os.replace(tmp, path)
 
+	def recent(self, count: int) -> list[dict]:
+		"""The *count* answers saved last, newest first."""
+		files = sorted(
+			self.root.glob('*.json'), key=lambda path: path.stat().st_mtime, reverse=True
+		)
+		return [json.loads(path.read_text(encoding='utf-8')) for path in files[:count]]
+
 	def _path(self, channel: str, ts: str) -> Path:
 		# both come from Slack events; checking them keeps every file name inside the store root
 		if not (CHANNEL.fullmatch(channel) and TS.fullmatch(ts)):

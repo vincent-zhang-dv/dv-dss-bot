@@ -71,7 +71,7 @@ The triage flow is the system prompt, [dss/triage.md](dss/triage.md). Claude fir
 | `dss/server.py` | The `dss` MCP server. |
 | `dss/thread.py`, `jira.py`, `cerb.py`, `code.py`, `confluence.py` | The tools, one module per source. |
 | `dss/worker.py` | Runs a function in another app's venv. |
-| `dss/slack.py`, `dss/store.py` | The Slack bot and its saved answers. |
+| `dss/slack.py`, `dss/store.py`, `dss/dm_answer.md` | The Slack bot, its saved answers, and the system prompt for a question asked in a DM. |
 | `slack_manifest.yaml` | The bot's Slack app. |
 | `review/` | The DSS Bot Review page, where developers rate the bot's posts, and its parser tests (Node). |
 | `tests/` | pytest suite. External services are faked. |
@@ -172,7 +172,7 @@ claude mcp add dss -- uv run -q --directory <this repo> python -m dss mcp
 
 ### The Slack bot
 
-The bot runs on the `ddev-support-bot` app (Socket Mode, the `message.groups` and `message.channels` events, an app-level token with `connections:write`), with the `DSS_SLACK_*` variables set. Slack hands each event to one of an app's open connections, so only one listener may run on the app.
+The bot runs on the `ddev-support-bot` app (Socket Mode, the `message.groups`, `message.channels` and `message.im` events, an app-level token with `connections:write`), with the `DSS_SLACK_*` variables set. Slack hands each event to one of an app's open connections, so only one listener may run on the app.
 
 Each analysis is a checked record, as in trial mode, posted to `DSS_SLACK_POST_CHANNEL` (#data-dev-support-assist), or without that setting to `DSS_SLACK_REVIEWER`'s DM. The bot refuses #data-dev-support, or the watched channel, as a destination. New features are tried in #data-dev-support-assist-test.
 
@@ -207,6 +207,27 @@ powercfg /change standby-timeout-ac 0   # never sleep on mains power; locking th
 ```
 
 After a reboot, someone has to log in before the bot starts again.
+
+### DM commands
+
+An allow-listed developer can DM the bot (the Slack app's Messages tab) and the bot answers in that DM, in a thread under the message. `DSS_SLACK_DM_USERS` holds the Slack member ids allowed to; empty or unset, the bot ignores DMs. Anyone else who DMs it gets "DM commands are only for the bot's owners." and nothing runs. At first the list holds one id; add more, comma-separated, and restart the bot. Commands are not case-sensitive:
+
+| Message | What the bot does |
+|---|---|
+| `help` | Lists these commands. Any other text gets the same list. |
+| `status` | When the bot started, the commit it runs, the watched and destination channels, and the last 5 answered tickets (status from the saved record, and cost). |
+| `triage DSS-1234` | A fresh triage now, with the ticket's whole Slack thread: it finds the workflow post in the watched channel (last 14 days) and runs a trial as the live bot does. The decision and its thread come back in the DM thread. It is not saved in `out/answers/` and not posted to the destination channel; the record is saved in `out/trial/`. |
+| `replay DSS-1234` | The ticket as it stood when posted (replay mode, run as its own `python -m dss replay` process), answered in the DM thread, posted nowhere else. |
+| `DSS-1234 <question>` (or `DSS-1234: <question>`) | A question about the ticket's newest saved record in `out/trial/` (`triage DSS-1234` first when there is none). Claude, with the same locked-down tools, gets the record, the earlier messages of the DM thread (the last 8,000 characters) and the question, with the system prompt `dss/dm_answer.md`. Ask follow-ups in the same thread. |
+
+A long command first replies "Working on DSS-1234…". Every DM request adds one line to `out/dm_log.jsonl`: time, user id, command kind, ticket key, cost and how it ended; never the message text. Results go only to the DM they were asked in. A `triage`, `replay` or question costs the same tokens as the bot's own runs. A `replay` runs as its own process, so its cutoff never reaches the bot's live triages.
+
+Slack app changes for DMs (`slack_manifest.yaml` has them for a new app):
+
+1. App Home > Show Tabs: turn on the Messages Tab and tick "Allow users to send Slash commands and messages from the messages tab".
+2. OAuth & Permissions > Bot Token Scopes: add `im:history`.
+3. Event Subscriptions > Subscribe to bot events: add `message.im`.
+4. Reinstall to Workspace, and update `DSS_SLACK_BOT_TOKEN` if it changed. Restart the bot.
 
 ### The review page
 
@@ -259,6 +280,7 @@ All of them can go in `.env`; see [.env.example](.env.example).
 | `DSS_SLACK_POST_CHANNEL` | Where the bot posts analyses: #data-dev-support-assist's channel id. Never #data-dev-support. |
 | `DSS_SLACK_REVIEWER` | The Slack member id whose DM gets the analyses when `DSS_SLACK_POST_CHANNEL` is not set. |
 | `DSS_SLACK_CHANNEL` | The channel to watch. Default #data-dev-support. |
+| `DSS_SLACK_DM_USERS` | Comma-separated Slack member ids allowed to DM the bot commands (see DM commands). Empty or unset: DMs are ignored. |
 | `DSS_SLACK_TEST_CHANNEL` | Where `replay --post-test` posts. Default #data-dev-support-assist-test. Never #data-dev-support. |
 | `DSS_GH` | The gh CLI a replay reads GitHub's push history with (GET only, under your gh login). Default `gh` on the PATH, else `C:\Program Files\GitHub CLI\gh.exe`. |
 | `DSS_TRACE` | `1` writes each triage's tool calls to `out/trace/`. |

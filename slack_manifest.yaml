@@ -11,7 +11,7 @@ display_information:
 features:
   app_home:
     messages_tab_enabled: true # analyses arrive in the reviewer's DM with the app
-    messages_tab_read_only_enabled: true
+    messages_tab_read_only_enabled: false # owners DM the bot commands (DSS_SLACK_DM_USERS)
   bot_user:
     display_name: DSS Triage
     always_online: false
@@ -23,12 +23,14 @@ oauth_config:
       - files:read # the screenshots in a DSS ticket's thread (slack_thread)
       - chat:write # analyses to the reviewer
       - im:write # open the DM with the reviewer
+      - im:history # the commands DMed to the bot
       - users:read # names instead of member ids
 settings:
   event_subscriptions:
     bot_events:
       - message.channels
       - message.groups
+      - message.im
   interactivity:
     is_enabled: false # no buttons: nothing is posted from the bot
   socket_mode_enabled: true # no public URL: the bot connects out from the reviewer's PC

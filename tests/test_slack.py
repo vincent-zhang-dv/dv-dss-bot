@@ -5,13 +5,15 @@ import json
 import os
 import re
 import time
+from types import SimpleNamespace
 
 import pytest
 
-from dss import code, record, slack
+from dss import code, record, replay, runner, slack
 from dss.store import AnswerStore
 
 CHANNEL, DEVELOPERS = slack.CHANNEL, 'CDEVELOPERS'
+DM, OWNER = 'DDIRECT', 'UOWNER'
 EXAMPLE = json.loads(record.SCHEMA_FILE.with_name('triage_record.example.json').read_text('utf-8'))
 IN_ORDER = ('jira_get_issue', 'jira_search', 'code_log_s', 'code_read')
 
@@ -19,8 +21,8 @@ IN_ORDER = ('jira_get_issue', 'jira_search', 'code_log_s', 'code_read')
 class FakeSlack:
 	"""A slack_sdk WebClient stand-in that records calls; methods in *failing* raise."""
 
-	def __init__(self, history=()):
-		self.calls, self.history = [], list(history)
+	def __init__(self, history=(), replies=()):
+		self.calls, self.history, self.replies = [], list(history), list(replies)
 		self.failing: set[str] = set()
 
 	def __getattr__(self, method):
@@ -32,6 +34,8 @@ class FakeSlack:
 				return {'user': {'profile': {'display_name': kwargs['user'].lower()}}}
 			if method == 'conversations_history':
 				return {'messages': self.history}
+			if method == 'conversations_replies':
+				return {'messages': self.replies}
 			if method == 'chat_getPermalink':
 				return {'permalink': 'https://slack/p1'}
 			if method == 'chat_postMessage':  # the first message posted is 900.0
@@ -291,3 +295,270 @@ def test_a_post_without_a_checked_draft_has_no_copy_button(tmp_path):
 	bot.on_message(ticket())
 	(review,) = bot.client.sent('chat_postMessage')[0]['blocks'][1]['elements']
 	assert review['action_id'] == slack.BUTTON_ACTION
+
+
+@pytest.fixture
+def owners(monkeypatch):
+	"""OWNER (and one more user) may DM the bot."""
+	monkeypatch.setenv(slack.DM_USERS_SETTING, f' {OWNER}, UOTHER ,')
+
+
+def dm(text, ts='1792600000.1', **extra):
+	event = {'type': 'message', 'channel': DM, 'channel_type': 'im', 'user': OWNER, 'ts': ts}
+	return event | {'text': text, **extra}
+
+
+def save_trial(key='DSS-1234', stamp='2026-12-01_10-00-00', **extra):
+	saved = {'key': key, 'posted': '2026-11-30_09-00-00', 'post': '*DVT*: 4321'}
+	saved |= {'ticket': {'dvt': 1234}, 'dm': 'SAVED DM TEXT', 'thread': 'SAVED THREAD TEXT'}
+	record.TRIAL_DIR.mkdir(parents=True, exist_ok=True)
+	path = record.TRIAL_DIR / f'{key}_{stamp}.json'
+	path.write_text(json.dumps({**saved, **extra}), encoding='utf-8')
+	return path
+
+
+def log_rows():
+	return [json.loads(line) for line in slack.DM_LOG.read_text('utf-8').splitlines()]
+
+
+def text_of(message):
+	return message['blocks'][0]['text']
+
+
+def test_a_dm_from_a_user_outside_the_list_is_refused_and_runs_nothing(tmp_path, owners):
+	claude = FakeClaude()
+	bot = desk(tmp_path, claude)
+	bot.on_dm(dm('triage DSS-1234', user='USTRANGER'))
+	(reply,) = bot.client.sent('chat_postMessage')
+	assert reply['channel'] == DM and reply['thread_ts'] == '1792600000.1'
+	assert text_of(reply) == "DM commands are only for the bot's owners."
+	assert claude.prompts == [] and bot.client.sent('conversations_history') == []
+	(row,) = log_rows()
+	assert row['user'] == 'USTRANGER' and row['kind'] == 'refused' and row['result'] == 'refused'
+
+
+def test_dms_are_ignored_when_no_user_is_allowed(tmp_path, monkeypatch):
+	bot = desk(tmp_path)
+	bot.on_dm(dm('help'))
+	monkeypatch.setenv(slack.DM_USERS_SETTING, ' , ')
+	bot.on_dm(dm('help', ts='1792600000.2'))
+	assert bot.client.calls == [] and not slack.DM_LOG.exists()
+
+
+def test_the_bots_own_dm_messages_edits_and_repeats_are_ignored(tmp_path, owners):
+	bot = desk(tmp_path)
+	bot.on_dm(dm('help', bot_id='BBOT'))
+	bot.on_dm(dm('help', subtype='message_changed'))
+	assert bot.client.calls == []
+	bot.on_dm(dm('help'))
+	bot.on_dm(dm('help'))  # Slack redelivers events
+	assert len(bot.client.sent('chat_postMessage')) == 1
+
+
+def test_help_and_unknown_text_list_the_commands(tmp_path, owners):
+	bot = desk(tmp_path)
+	bot.on_dm(dm('  HeLp  ', ts='1.1'))
+	bot.on_dm(dm('what is the weather', ts='1.2', thread_ts='1.0'))
+	bot.on_dm(dm('DSS-1234', ts='1.3'))  # a key without a question
+	replies = bot.client.sent('chat_postMessage')
+	assert [text_of(reply) for reply in replies] == [slack.DM_HELP] * 3
+	assert {reply['channel'] for reply in replies} == {DM}
+	assert [reply['thread_ts'] for reply in replies] == ['1.1', '1.0', '1.3']
+	assert [row['kind'] for row in log_rows()] == ['help', 'unknown', 'unknown']
+
+
+def test_commands_are_read_case_insensitively():
+	assert slack.parse_dm(' Triage dss-12 ') == ('triage', 'DSS-12', '')
+	assert slack.parse_dm('REPLAY DSS-12') == ('replay', 'DSS-12', '')
+	assert slack.parse_dm('dss-12 why?') == ('question', 'DSS-12', 'why?')
+	assert slack.parse_dm('DSS-12: why\nnot?') == ('question', 'DSS-12', 'why\nnot?')
+	assert slack.parse_dm('status') == ('status', '', '')
+	assert slack.parse_dm('triage DSS-12 now') == ('unknown', '', '')
+
+
+def test_status_says_how_the_bot_runs_and_lists_the_last_answers(tmp_path, owners):
+	bot = desk(tmp_path)
+	for number in range(7):
+		bot.store.put(CHANNEL, f'{number + 1}.0', {'ticket': f'DSS-{number}', 'posted': 'then'})
+	bot.on_dm(dm('status'))
+	(reply,) = bot.client.sent('chat_postMessage')
+	text = text_of(reply)
+	assert f'started {bot.started:%Y-%m-%d %H:%M} · commit `{bot.commit}`' in text
+	assert f'Watching `{CHANNEL}`, analyses to `{DEVELOPERS}`' in text
+	lines = [line for line in text.splitlines() if line.startswith('- ')]
+	assert len(lines) == slack.RECENT_ANSWERS
+	assert slack.trial_status({'trial': str(tmp_path / 'gone.json')}) == 'record not found'
+	assert slack.trial_status({'trial': str(save_trial())}) == 'failed the record check'
+
+
+def test_status_shows_the_trials_status_and_cost(tmp_path, owners):
+	bot = desk(tmp_path)
+	bot.on_message(ticket())
+	bot.on_dm(dm('status'))
+	text = text_of(bot.client.sent('chat_postMessage')[-1])
+	assert '- DSS-1234 · posted 20' in text and ' · proved · $0.02' in text
+	empty = desk(tmp_path / 'empty')
+	assert 'No answered tickets yet.' in empty._status()
+
+
+def test_triage_runs_a_fresh_trial_with_the_whole_thread_and_replies_in_the_dm(tmp_path, owners):
+	claude = FakeClaude()
+	other = ticket(ts='1792523000.1', text='<@UANA|ana> created DSS-99')
+	bot = desk(tmp_path, claude, history=[other, ticket()])
+	bot.on_dm(dm('triage dss-1234', thread_ts='1792599999.9'))
+	working, decision, proof = bot.client.sent('chat_postMessage')
+	assert text_of(working) == 'Working on DSS-1234…'
+	assert {working['channel'], decision['channel'], proof['channel']} == {DM}
+	assert {working['thread_ts'], decision['thread_ts'], proof['thread_ts']} == {'1792599999.9'}
+	assert text_of(decision).startswith('**[DSS-1234](https://slack/p1) · ')
+	assert '_DM triage · draft by Claude, for you only · 1,234 tokens' in text_of(decision)
+	assert text_of(proof).startswith('**Why:** ')
+	assert '`slack_thread("1792523850.5")`' in claude.prompts[0]  # the post's own thread
+	assert 'created DSS-1234' in claude.prompts[0] and 'DSS-99' not in claude.prompts[0]
+	assert bot.store.recent(10) == []  # not saved as an answer
+	assert len(list(record.TRIAL_DIR.glob('DSS-1234_*.json'))) == 1
+	(row,) = log_rows()
+	assert set(row) == {'time', 'user', 'kind', 'ticket', 'cost_usd', 'result'}
+	assert (row['kind'], row['ticket'], row['cost_usd'], row['result']) == (
+		'triage',
+		'DSS-1234',
+		0.02,
+		'ok',
+	)
+
+
+def test_triage_without_a_workflow_post_says_so(tmp_path, owners):
+	claude = FakeClaude()
+	bot = desk(tmp_path, claude)
+	bot.on_dm(dm('triage DSS-1234'))
+	_, failure = bot.client.sent('chat_postMessage')
+	assert text_of(failure).startswith(':warning: DSS-1234: no "created DSS-1234" post')
+	assert claude.prompts == []
+	assert log_rows()[0]['result'] == 'error: DMError'
+
+
+def test_a_failed_triage_is_reported_in_the_dm(tmp_path, owners):
+	bot = desk(tmp_path, FakeClaude(error=RuntimeError('Invalid API key')), history=[ticket()])
+	bot.on_dm(dm('triage DSS-1234'))
+	failure = bot.client.sent('chat_postMessage')[-1]
+	assert failure['channel'] == DM
+	assert 'Claude is not logged in here' in text_of(failure)
+	assert log_rows()[0]['cost_usd'] is None
+
+
+def fake_replay_process(monkeypatch, tmp_path, saved: dict | None, said: str = ''):
+	"""`python -m dss replay` faked: it writes *saved* where replay saves, and says *said*."""
+	monkeypatch.setattr(replay, 'REPLAY_DIR', tmp_path / 'replay')
+	asked = []
+
+	def run(command, **options):
+		asked.append(command)
+		if saved is not None:
+			folder = tmp_path / 'replay' / '2026-12-11'
+			folder.mkdir(parents=True, exist_ok=True)
+			(folder / 'DSS-1234_2026-12-11_10-00-00.json').write_text(json.dumps(saved))
+		return SimpleNamespace(returncode=0, stdout='', stderr=said)
+
+	monkeypatch.setattr(slack.subprocess, 'run', run)
+	return asked
+
+
+def test_replay_runs_as_its_own_process_and_replies_only_in_the_dm(tmp_path, owners, monkeypatch):
+	saved = {'key': 'DSS-1234', 'dm': 'REPLAY DM', 'thread': 'REPLAY THREAD', 'cost_usd': 0.5}
+	bot = desk(tmp_path)  # it asks git for its commit, which the fake below would catch
+	asked = fake_replay_process(monkeypatch, tmp_path, saved)
+	bot.on_dm(dm('replay DSS-1234'))
+	assert asked[0][1:] == ['-m', 'dss', 'replay', 'DSS-1234', '--go']
+	working, first, second = bot.client.sent('chat_postMessage')
+	assert text_of(working) == 'Working on DSS-1234…'
+	assert [text_of(first), text_of(second)] == ['REPLAY DM', 'REPLAY THREAD']
+	assert {message['channel'] for message in (working, first, second)} == {DM}
+	assert log_rows()[0]['cost_usd'] == 0.5
+
+
+def test_a_replay_that_cannot_run_or_stopped_says_why(tmp_path, owners, monkeypatch):
+	fake_replay_process(
+		monkeypatch, tmp_path, None, said='note: x\nDSS-1234: cannot replay: no Jira'
+	)
+	bot = desk(tmp_path)
+	bot.on_dm(dm('replay DSS-1234'))
+	assert 'DSS-1234: cannot replay: no Jira' in text_of(bot.client.sent('chat_postMessage')[-1])
+	fake_replay_process(monkeypatch, tmp_path, {'key': 'DSS-1234', 'stopped': 'over budget'})
+	bot.on_dm(dm('replay DSS-1234', ts='1792600000.2'))
+	assert 'the replay stopped: over budget' in text_of(bot.client.sent('chat_postMessage')[-1])
+
+
+def test_a_question_goes_to_claude_with_the_record_and_the_dm_thread(tmp_path, owners, monkeypatch):
+	save_trial(stamp='2026-11-01_10-00-00', dm='OLD DM TEXT')
+	save_trial()
+	asked = {}
+
+	def fake_run_reply(prompt, **kwargs):
+		asked.update(prompt=prompt, **kwargs)
+		return {'result': 'It is the casing ID.', 'total_cost_usd': 0.034}
+
+	monkeypatch.setattr(runner, 'run_reply', fake_run_reply)
+	bot = slack.SlackDesk(FakeSlack(), DEVELOPERS, AnswerStore(tmp_path / 'answers'))  # real Claude
+	earlier_answer = {'ts': '1.2', 'bot_id': 'BBOT', 'text': 'short'}
+	earlier_answer['blocks'] = [{'type': 'markdown', 'text': 'EARLIER ANSWER'}]
+	bot.client.replies = [
+		{'ts': '1.0', 'user': OWNER, 'text': 'DSS-1234 what failed?'},
+		{'ts': '1.1', 'bot_id': 'BBOT', 'text': 'Working on DSS-1234…'},
+		earlier_answer,
+		{'ts': '2.0', 'user': OWNER, 'text': 'DSS-1234: and the depth?'},
+	]
+	bot.on_dm(dm('DSS-1234: and the <@UANA> depth?', ts='2.0', thread_ts='1.0'))
+	prompt = asked['prompt']
+	assert (
+		'SAVED DM TEXT' in prompt and 'SAVED THREAD TEXT' in prompt and 'OLD DM TEXT' not in prompt
+	)
+	assert 'Developer: DSS-1234 what failed?\n\nBot: EARLIER ANSWER' in prompt
+	assert 'Working on' not in prompt and 'and the depth?' not in prompt
+	assert prompt.endswith('Question: and the @uana depth?')
+	assert asked['system'] == slack.DM_ANSWER.read_text(encoding='utf-8')
+	assert asked['env'] == {'DSS_TICKET_DVTS': '1234,4321'}
+	(replies_call,) = bot.client.sent('conversations_replies')
+	assert replies_call['channel'] == DM and replies_call['ts'] == '1.0'
+	working, answer = bot.client.sent('chat_postMessage')
+	assert text_of(working) == 'Working on DSS-1234…'
+	assert text_of(answer) == 'It is the casing ID.\n\n_DM answer · ≈ $0.03_'
+	assert answer['channel'] == DM and answer['thread_ts'] == '1.0'
+	assert log_rows()[0]['kind'] == 'question' and log_rows()[0]['cost_usd'] == 0.034
+
+
+def test_an_old_dm_thread_is_cut_to_its_newest_messages(tmp_path, monkeypatch):
+	monkeypatch.setattr(slack, 'DM_HISTORY_CHARS', 100)
+	bot = desk(tmp_path)
+	bot.client.replies = [
+		{'ts': '1.0', 'user': OWNER, 'text': 'x' * 40},
+		{'ts': '1.1', 'user': OWNER, 'text': 'y' * 40},
+		{'ts': '1.2', 'user': OWNER, 'text': 'z' * 20},
+	]
+	history = bot._dm_history(DM, '1.0', '9.0')
+	assert 'x' * 40 not in history and 'y' * 40 in history and 'z' * 20 in history
+	assert history.index('y') < history.index('z')  # oldest first
+	bot.client.failing = {'conversations_replies'}
+	assert bot._dm_history(DM, '1.0', '9.0') == ''
+
+
+def test_a_question_about_a_ticket_without_a_saved_analysis_suggests_triage(tmp_path, owners):
+	claude = FakeClaude()
+	bot = desk(tmp_path, claude)
+	bot.on_dm(dm('DSS-1234 why?'))
+	text = text_of(bot.client.sent('chat_postMessage')[-1])
+	assert (
+		text == ':warning: DSS-1234: DSS-1234 has no saved analysis. Send `triage DSS-1234` first.'
+	)
+	assert claude.prompts == []
+
+
+def test_watched_channel_messages_still_go_to_the_ticket_handler(tmp_path, owners):
+	claude = FakeClaude()
+	bot = desk(tmp_path, claude)
+	bot.on_event(ticket())
+	assert len(claude.prompts) == 1 and bot.store.get(CHANNEL, '1792523850.5') is not None
+	assert {message['channel'] for message in bot.client.sent('chat_postMessage')} == {DEVELOPERS}
+	bot.on_message(ticket(channel=DM, channel_type='im', ts='1792600000.9'))  # never takes DMs
+	bot.on_event(dm('help', ts='1792600000.8'))
+	assert len(claude.prompts) == 1
+	assert bot.client.sent('chat_postMessage')[-1]['channel'] == DM
