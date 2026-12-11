@@ -1,5 +1,25 @@
 # Status (newest first; add an entry per work session)
 
+### 2026-12-11: DM commands (Vincent, with Claude)
+- **Done** (branch `slack-dm-wake`): an allow-listed developer can DM the bot and
+  it answers in that DM thread (`SlackDesk.on_dm`; `build_app` routes `channel_type == 'im'`
+  events there, everything else to `on_message`). Commands: `help`, `status`,
+  `triage DSS-n` (fresh trial with the whole thread; not saved in `out/answers/`, not posted to
+  the destination), `replay DSS-n` (its own `python -m dss replay` process, nothing posted), and `DSS-n <question>`
+  (`runner.run_reply` with the unchanged locked-down tools and the new `dss/dm_answer.md`, the
+  newest `out/trial/` record, the DM thread's earlier messages, `DSS_TICKET_DVTS`). Each request
+  adds a line to `out/dm_log.jsonl` (no message text). `DSS_SLACK_DM_USERS` holds the allowed
+  Slack ids: **only one id is allowed for now**; empty turns the feature off.
+  `AnswerStore.recent` lists the last answers for `status`; `slack_manifest.yaml` has the
+  `im:history` scope, the `message.im` event and a writable Messages tab.
+- **Checked:** unit tests with fake Slack and Claude (390 passed), ruff check and format on the
+  touched files. **Not checked live:** it needs the Slack app changes (README, "DM commands") and
+  a bot restart; no live Slack, triage or replay was run.
+- **Notes:** `replay` runs as its own process: in the bot's process its cutoff settings would
+  reach the live triages running at the same time. Event handlers run in Bolt's thread pool, so
+  a long DM command does not block other events. A question has no spend cap beyond the runner's
+  30-minute timeout, as asked.
+
 ### 2026-11-30 (night): `cerb_rerun_catcall`, a headless CatCall re-run (Vincent, with Claude)
 - **Done** (branch `rerun-catcall`): new tool `cerb_rerun_catcall` (`dss/catcall.py`).
   It re-runs an analyst's `<login>_catcall_config.json` (their selected saved run) with the prod

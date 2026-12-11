@@ -5,7 +5,7 @@ import asyncio
 import pytest
 from mcp import Client
 
-from dss import code, confluence, record, replay, triage
+from dss import code, confluence, record, replay, slack, triage
 from dss.server import build
 
 
@@ -41,6 +41,7 @@ def private_output(tmp_path, monkeypatch):
 	monkeypatch.setattr(triage, 'TRACE_DIR', tmp_path / 'trace')
 	monkeypatch.setattr(record, 'TRIAL_DIR', tmp_path / 'trial')
 	monkeypatch.setattr(replay, 'REPLAY_DIR', tmp_path / 'replay')
+	monkeypatch.setattr(slack, 'DM_LOG', tmp_path / 'dm_log.jsonl')
 	monkeypatch.setattr(code, 'EXPORT_DIR', tmp_path / 'cerberus_at')
 	monkeypatch.setattr(code, 'ACTIVITY_FILE', tmp_path / 'archive' / 'github_activity.json')
 	monkeypatch.setattr(confluence, 'ARCHIVE_DIR', tmp_path / 'archive' / 'confluence')
@@ -58,6 +59,7 @@ def private_output(tmp_path, monkeypatch):
 		'DSS_TICKET_DVTS',
 		'DSS_PROJECT_CACHE',
 		'DSS_MATLAB_GIT',
+		slack.DM_USERS_SETTING,
 		*replay.SETTINGS,
 	):
 		monkeypatch.delenv(name, raising=False)
