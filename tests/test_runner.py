@@ -288,6 +288,19 @@ def test_worker_puts_a_folder_first_on_the_import_path(monkeypatch, tmp_path):
 	assert run_in('cerb', 'both', 'where', first_path=str(first)) == str(first / 'both.py')
 
 
+def test_worker_selects_cuda_13_when_the_machine_has_it(monkeypatch):
+	monkeypatch.setenv('DSS_CERB_PY', sys.executable)
+	monkeypatch.setenv('DSS_CERB_CWD', '.')
+	monkeypatch.setenv('CUDA_PATH', r'C:\CUDA\v12.8')
+	monkeypatch.delenv('CUDA_PATH_V13_2', raising=False)
+	assert run_in('cerb', 'os', 'getenv', key='CUDA_PATH') == r'C:\CUDA\v12.8'
+	monkeypatch.setenv('CUDA_PATH_V13_2', r'C:\CUDA\v13.2')
+	assert run_in('cerb', 'os', 'getenv', key='CUDA_PATH') == r'C:\CUDA\v13.2'
+	path = run_in('cerb', 'os', 'getenv', key='PATH')
+	assert path.startswith(r'C:\CUDA\v13.2\bin\x64;C:\CUDA\v13.2\bin;')
+	assert path.endswith(os.environ['PATH'])
+
+
 def test_worker_says_which_setting_is_missing(monkeypatch):
 	monkeypatch.delenv('DSS_CERB_PY', raising=False)
 	with pytest.raises(RuntimeError, match='set DSS_CERB_PY'):

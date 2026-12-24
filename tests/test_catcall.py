@@ -626,6 +626,15 @@ def test_run_returns_a_failure_as_an_error_with_the_end_of_its_traceback(monkeyp
 	assert 'FileNotFoundError' in catcall.run(str(tmp_path), r'cerberus\gone.json', '')['error']
 
 
+def test_a_gpu_library_missing_here_is_not_taken_for_the_analysts_crash(monkeypatch, tmp_path):
+	(tmp_path / 'c.json').write_text('{}')
+	missing = RuntimeError('CuPy failed to load nvrtc64_130_0.dll: FileNotFoundError')
+	monkeypatch.setattr(catcall, '_analyse', fake_analysis(error=missing))
+	found = catcall.run(str(tmp_path), 'c.json', str(tmp_path))
+	assert found['error'].startswith("the bot's PC lacks a GPU library")
+	assert 'nvrtc64_130_0.dll' in found['error']
+
+
 AUDIT_SCRIPT = """
 import json, os, sys
 from pathlib import Path

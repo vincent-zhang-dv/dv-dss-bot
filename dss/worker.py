@@ -50,12 +50,22 @@ def run_in(app: str, module: str, func: str, timeout: float = 900, first_path: s
 		encoding='utf-8',
 		cwd=app_dir(app),
 		timeout=timeout,
-		env={**os.environ, 'PYTHONIOENCODING': 'utf-8'},
+		env={**os.environ, **_cuda13(), 'PYTHONIOENCODING': 'utf-8'},
 	)
 	_, mark, result = done.stdout.rpartition(MARK)
 	if done.returncode or not mark:
 		raise RuntimeError(f'{app}: {module}.{func} failed: {done.stderr[-2000:]}')
 	return json.loads(result.splitlines()[0])
+
+
+def _cuda13() -> dict[str, str]:
+	"""CUDA 13.2 for the child, as Cerberus's own `cerb.bat` selects it: Cerberus's CuPy needs it
+	and the PC's CUDA_PATH may be an older one. Nothing where IT has not installed it."""
+	cuda = os.environ.get('CUDA_PATH_V13_2')
+	if not cuda:
+		return {}
+	path = os.pathsep.join([rf'{cuda}\bin\x64', rf'{cuda}\bin', os.environ.get('PATH', '')])
+	return {'CUDA_PATH': cuda, 'PATH': path}
 
 
 def _setting(app: str, kind: str) -> str:
