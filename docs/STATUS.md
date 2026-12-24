@@ -1,5 +1,30 @@
 # Status (newest first; add an entry per work session)
 
+### 2026-12-24: the live bot moved to another PC (Vincent, with Claude)
+- **Why:** Vincent's own PC, where the bot ran, is in for repair; the bot had been down since
+  mid-December.
+- **Done:** a fresh clone on the new PC, `.env` filled in again by Vincent, the
+  `claude` CLI installed with winget, and the bot's Cerberus and MATLAB copies made with
+  `python -m dss cerberus` (prod 1.3.0.71 = `6935e3c08`).
+- **Windows task "DSS triage bot":** starts `python -m dss slack` at logon with no window, logging
+  to `out/slack_bot.log`. It differs from the README's: a trigger every 5 minutes starts the bot
+  again if it stopped, and `IgnoreNew` keeps it to one copy.
+- **Windows task "DSS bot watch"** (outside the repo, `%USERPROFILE%\dss-bot-watch`): every 2
+  hours, a DM from the bot to Vincent when the bot is down and a restart fails, or a ticket has no
+  answer after 35 minutes. Each check also pushes back a DM scheduled in Slack 2 h 15 min ahead, so
+  Slack itself reports the PC being off.
+- **CUDA (branch `cuda13-rerun`):** `cerb_rerun_catcall` crashed on the new PC with `CuPy failed to
+  load nvrtc64_130_0.dll`: Cerberus 1.3's CuPy needs CUDA 13, and `CUDA_PATH` there is 12.8.
+  `worker.run_in` now selects `CUDA_PATH_V13_2` as Cerberus's `cerb.bat` does, and a missing GPU
+  library is reported as the bot's PC's problem, not as a reproduced crash.
+- **Checked:** 376 tests passed; every login read live, then one real read with each read tool.
+  A replay of DSS-1288 with `--post-test` named the cause the developers had given (19 tool calls,
+  no errors, no leaks, $0.60). The app had no other open connection before the start; the live bot
+  connected.
+  A CatCall re-run of a past ticket's project finished in 292 s with CUDA 13.2 selected.
+- **Not done:** no live ticket yet on this PC. DSS-1284 to 1287 came in while the bot was
+  down and are not triaged. `out/` (saved answers) and the weekly learning task are still on the old PC.
+
 ### 2026-11-30 (night): `cerb_rerun_catcall`, a headless CatCall re-run (Vincent, with Claude)
 - **Done** (branch `rerun-catcall`): new tool `cerb_rerun_catcall` (`dss/catcall.py`).
   It re-runs an analyst's `<login>_catcall_config.json` (their selected saved run) with the prod
