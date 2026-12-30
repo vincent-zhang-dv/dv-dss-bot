@@ -74,6 +74,7 @@ DEFAULT_FLAGS = {
 }
 SUPPRESSIONS = ('suppress_radii', 'suppress_wall_loss', 'suppress_thickness', 'suppress_ovality')
 SCRATCH_VARIABLES = ('TEMP', 'TMP', 'TMPDIR', 'MPLCONFIGDIR', 'NUMBA_CACHE_DIR', 'CUPY_CACHE_DIR')
+GPU_LIBRARY = 'CuPy failed to load'  # CuPy's words for a CUDA library missing on this PC
 WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC
 CHANGING_EVENTS = {'os.mkdir', 'os.remove', 'os.rmdir', 'os.chmod', 'os.utime'}
 # Defect Summary columns by header text (units and line breaks dropped, lower case): the column
@@ -177,7 +178,11 @@ def run(
 		found['config_entry'] = {'saved_at': entry.saved_at, 'succeeded': entry.succeeded}
 		return found
 	except Exception as error:  # noqa: BLE001 - any failure of the run is the answer
-		return {'error': f'{type(error).__name__}: {error}', 'traceback': _tail(format_exc())}
+		trace = format_exc()
+		problem = f'{type(error).__name__}: {error}'
+		if GPU_LIBRARY in trace:
+			problem = f"the bot's PC lacks a GPU library, which proves nothing here: {problem}"
+		return {'error': problem, 'traceback': _tail(trace)}
 
 
 def read_summary(path: str) -> list[dict]:

@@ -83,7 +83,7 @@ Requirements: Windows, Python 3.11 and [uv](https://docs.astral.sh/uv/).
 
 1. `uv sync`
 2. Install the `claude` CLI and log in once (`claude`). Triages run under that login.
-3. **Cerberus:** a checkout of `darkvisiontech/DataDHPython` with its venv. Fetch it regularly, so the `code_*` tools see new release commits.
+3. **Cerberus:** a checkout of `darkvisiontech/DataDHPython` with its venv, and CUDA 13.2 (`CUDA_PATH_V13_2`, installed by IT), which `cerb_rerun_catcall` needs. Fetch it regularly, so the `code_*` tools see new release commits.
 4. **Project index:** your own login. The approval covers read-only use on DSS tickets. Check that it covers you before you use it.
 5. **Jira and Confluence:** a read-only account's Atlassian API token. One token serves both.
 6. `copy .env.example .env` and fill it in. `.env` is git-ignored.
